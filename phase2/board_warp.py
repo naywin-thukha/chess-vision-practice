@@ -18,6 +18,54 @@ WHITE_AT_BOTTOM = True
 DST = np.float32([[0, 0], [SIZE, 0], [SIZE, SIZE], [0, SIZE]])
 
 
+# --- 9-point calibration (Phase 2, improved) -------------------------------
+# Slots are grid-line intersections of the 8x8 playing area, in this order:
+#   0 top-left corner      1 top edge, middle      2 top-right corner
+#   7 left edge, middle    8 board center          3 right edge, middle
+#   6 bottom-left corner   5 bottom edge, middle   4 bottom-right corner
+HALF = SIZE // 2
+GRID_PTS = np.float32([[0, 0], [HALF, 0], [SIZE, 0], [SIZE, HALF], [SIZE, SIZE],
+                       [HALF, SIZE], [0, SIZE], [0, HALF], [HALF, HALF]])
+CORNER_SLOTS = (0, 2, 4, 6)          # TL, TR, BR, BL
+
+
+def fit_matrix(fit):
+    """fit = list of (slot, x, y) clicked in the camera picture -> 3x3 matrix.
+    Four points give the exact transform; more points give a least-squares fit,
+    which averages out click errors and slight lens bending."""
+    src = np.float32([[x, y] for _, x, y in fit])
+    dst = np.float32([GRID_PTS[int(s)] for s, _, _ in fit])
+    if len(fit) == 4:
+        return cv2.getPerspectiveTransform(src, dst)
+    matrix, _ = cv2.findHomography(src, dst, 0)      # 0 = plain least squares
+    return matrix
+
+
+def project_back(matrix, pts):
+    """Flat-board pixel positions -> where they are in the camera picture."""
+    inv = np.linalg.inv(matrix)
+    out = cv2.perspectiveTransform(np.float32(pts).reshape(-1, 1, 2), inv)
+    return out.reshape(-1, 2)
+
+
+def save_fit(fit, path=CALIB_FILE):
+    corners = project_back(fit_matrix(fit), DST)
+    with open(path, "w") as f:
+        json.dump({"corners": corners.tolist(),
+                   "fit": [[int(s), float(x), float(y)] for s, x, y in fit]}, f)
+
+
+def load_fit(path=CALIB_FILE):
+    """Saved calibration as a fit list. Also reads the older 4-corner files."""
+    if not os.path.exists(path):
+        return None
+    with open(path) as f:
+        d = json.load(f)
+    if "fit" in d:
+        return [(int(s), x, y) for s, x, y in d["fit"]]
+    return [(slot, p[0], p[1]) for slot, p in zip(CORNER_SLOTS, d["corners"])]
+
+
 def order_ok(pts):
     """Sanity check for click order TL, TR, BR, BL (image y grows downward)."""
     tl, tr, br, bl = pts
@@ -41,12 +89,12 @@ def save_calibration(corners, path=CALIB_FILE):
 
 
 def load_calibration(path=CALIB_FILE):
-    """Return (corners, matrix) or None if no file yet."""
-    if not os.path.exists(path):
+    """Return (corners, matrix) or None if no file yet. Works for old and new files."""
+    fit = load_fit(path)
+    if fit is None:
         return None
-    with open(path) as f:
-        corners = json.load(f)["corners"]
-    return corners, get_matrix(corners)
+    matrix = fit_matrix(fit)
+    return project_back(matrix, DST).tolist(), matrix
 
 
 def square_name(row, col):
