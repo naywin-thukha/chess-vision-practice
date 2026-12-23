@@ -3,7 +3,8 @@
 Needs calibration.json from Phase 2 (run phase2_calibrate.py, press s).
 Keys:  e = capture EMPTY board (do this first, no pieces!)
        r = read the board and print the grid
-       t = print the changed-pixel share per square (for tuning thresholds)
+       t = print the evidence per square (1.0 = threshold; pieces should be well above 1,
+           empty squares well below 1; for tuning the constants in board_reader.py)
        q = quit
 Run from the repo root:  python3 phase3/phase3_live.py [camera index or URL]
 """

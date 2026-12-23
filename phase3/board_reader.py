@@ -7,12 +7,25 @@ import cv2
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "phase2"))
-from board_warp import SQ, square_slice
+from board_warp import SIZE, SQ, square_slice
 
 MARGIN = int(SQ * 0.2)      # skip 20% on every side -> analyze the center 60%
-PIXEL_THR = 25              # gray difference that counts as "this pixel changed"
-FRAC_THR = 0.15             # share of changed center pixels that means "occupied"
-COLOR_SPLIT = 128           # piece pixels brighter than this -> white piece
+
+# Piece evidence, measured against the saved EMPTY board:
+#   white piece pixel : brighter than the empty square (a shadow can never do this)
+#   black piece pixel : nearly black (below DARK_ABS) AND well below the empty square
+# Shadows are mid-dark, so they count as neither.
+BRIGHT_THR = 22             # a pixel this much brighter than empty = white evidence
+WHITE_FRAC = 0.05           # share of center pixels with white evidence -> white piece
+DARK_ABS = 60               # black-piece pixels must be darker than this (0-255)...
+DARK_RATIO = 0.6            # ...and below this share of the empty square's brightness
+PIXEL_THR = 25              # ...and at least this much darker than the empty square
+FRAC_THR = 0.15             # share of center pixels with black evidence -> black piece
+WHITE_VS_DARK = 0.25        # white wins if its pixels are >= 25% of the dark ones
+                            # (a white piece with a big shadow beside it)
+ILLUM_LOW, ILLUM_HIGH = 0.5, 1.5   # pixels outside this ratio range are pieces, not lighting
+ILLUM_DEADBAND = 0.85       # lighting dips milder than this are left alone
+ILLUM_SIGMA = 5             # smoothing of the lighting map (map pixel = 8 px; 5 = about half a square)
 
 
 def prep(warped):
@@ -22,11 +35,37 @@ def prep(warped):
 
 
 def match_brightness(cur, ref):
-    """Cancel a global lighting change: scale `cur` so it matches `ref` overall.
-    The median of per-pixel ratios is robust, because pieces cover few pixels."""
+    """Cancel ONE global lighting change (kept for experiments; read_grid now uses
+    normalize_lighting, which also copes with shadows that cover only part of the board)."""
     gain = np.median(cur.astype(np.float32) / (ref.astype(np.float32) + 1.0))
     gain = float(np.clip(gain, 0.5, 2.0))
     return np.clip(cur.astype(np.float32) / gain, 0, 255).astype(np.uint8)
+
+
+def illumination_map(cur, ref):
+    """How much darker or brighter each area is than the empty board, as a smooth map.
+    Only pixels that look like a plain lighting change (a ratio near the overall gain,
+    within ILLUM_LOW..ILLUM_HIGH) vote. Pieces and their sharp cast shadows are far
+    outside that range, so they cannot drag the estimate. What stays is the broad
+    lighting: room brightness, an arm's shadow, the edge of a lamp's glow."""
+    ratio = cur.astype(np.float32) / (ref.astype(np.float32) + 1.0)
+    gain = float(np.clip(np.median(ratio), 0.4, 2.5))          # whole-board change first
+    ratio = ratio / gain
+    small = cv2.resize(ratio, (SIZE // 8, SIZE // 8), interpolation=cv2.INTER_AREA)
+    vote = ((small >= ILLUM_LOW) & (small <= ILLUM_HIGH)).astype(np.float32)
+    num = cv2.GaussianBlur(small * vote, (0, 0), ILLUM_SIGMA)
+    den = cv2.GaussianBlur(vote, (0, 0), ILLUM_SIGMA)
+    local = np.where(den > 0.02, num / np.maximum(den, 1e-6), 1.0).astype(np.float32)
+    # Dead band: ignore small dips (shadow edges around pieces); only a clear, broad
+    # shadow (local lighting below ILLUM_DEADBAND) is corrected.
+    local = np.minimum(local / ILLUM_DEADBAND, 1.0)
+    illum = cv2.resize(local, (SIZE, SIZE), interpolation=cv2.INTER_LINEAR) * gain
+    return np.clip(illum, 0.3, 2.5)
+
+
+def normalize_lighting(cur, ref):
+    """Divide out the broad lighting so only pieces (and their small cast shadows) differ."""
+    return np.clip(cur.astype(np.float32) / illumination_map(cur, ref), 0, 255).astype(np.uint8)
 
 
 def center(r, c):
@@ -37,24 +76,28 @@ def center(r, c):
 
 def read_grid(warped, ref_gray):
     """Compare the current flat board with the saved EMPTY board.
-    Returns (grid, fracs): grid[r][c] in '.', 'w', 'b'; fracs[r][c] is the
-    share of changed pixels, which is useful for tuning thresholds."""
-    cur = match_brightness(prep(warped), ref_gray)
-    diff = cv2.absdiff(cur, ref_gray)
-    mask = (diff > PIXEL_THR).astype(np.uint8)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))  # drop specks
+    Returns (grid, evidence). grid[r][c] is '.', 'w' or 'b'.
+    evidence[r][c] says how strongly the square looks occupied: 1.0 is the
+    threshold, above 1 means a piece (use it to tune the constants above)."""
+    cur = normalize_lighting(prep(warped), ref_gray).astype(np.float32)
+    ref = ref_gray.astype(np.float32)
+    kernel = np.ones((3, 3), np.uint8)
+    white = cv2.morphologyEx(((cur - ref) > BRIGHT_THR).astype(np.uint8), cv2.MORPH_OPEN, kernel)
+    dark = ((cur < DARK_ABS) & (cur < DARK_RATIO * ref) & ((ref - cur) > PIXEL_THR))
+    dark = cv2.morphologyEx(dark.astype(np.uint8), cv2.MORPH_OPEN, kernel)
 
     grid = [["."] * 8 for _ in range(8)]
-    fracs = np.zeros((8, 8))
+    evidence = np.zeros((8, 8))
     for r in range(8):
         for c in range(8):
             ctr = center(r, c)
-            m = mask[ctr]
-            fracs[r, c] = m.mean()
-            if fracs[r, c] >= FRAC_THR:
-                piece_pixels = cur[ctr][m > 0]
-                grid[r][c] = "w" if piece_pixels.mean() > COLOR_SPLIT else "b"
-    return grid, fracs
+            bf, df = white[ctr].mean(), dark[ctr].mean()
+            evidence[r, c] = max(bf / WHITE_FRAC, df / FRAC_THR)
+            if bf >= WHITE_FRAC and bf >= WHITE_VS_DARK * df:
+                grid[r][c] = "w"
+            elif df >= FRAC_THR:
+                grid[r][c] = "b"
+    return grid, evidence
 
 
 def grid_to_text(grid):

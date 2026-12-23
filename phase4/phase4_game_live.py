@@ -19,7 +19,8 @@ for p in ("phase1", "phase2", "phase3"):
 sys.path.insert(0, HERE)
 from board_reader import prep, read_grid
 from board_warp import draw_grid, load_calibration, warp
-from move_matcher import board_to_grid, match_moves, resolve, with_promotion
+from move_matcher import (board_to_grid, grid_distance, match_moves,
+                          match_moves_fuzzy, resolve, with_promotion)
 from motion import StabilityDetector, changed_squares, describe_change, plausible
 from phase1_capture import LatestFrame
 
@@ -58,11 +59,22 @@ def main():
             changes = changed_squares(board_to_grid(board), grid)
             if not changes:
                 status = "in sync"
-            elif not plausible(changes):
+            elif len(changes) == 1 or len(changes) > 5:
                 status = "waiting: " + describe_change(changes)
                 print(status)
             else:
                 move, kind = resolve(match_moves(board, grid))
+                doubtful = ""
+                if kind == "none":
+                    # No exact match: maybe ONE square was misread (shadow, glare).
+                    # Accept the closest legal move only if it is the single best one.
+                    hits, _ = match_moves_fuzzy(board, grid, tolerance=1)
+                    move, kind = resolve(hits)
+                    if kind in ("one", "promotion"):
+                        board.push(move)
+                        wrong_sq = [s for s, _, _ in changed_squares(board_to_grid(board), grid)]
+                        board.pop()
+                        doubtful = " (1 square looked odd: " + ", ".join(wrong_sq) + ")"
                 if kind in ("one", "promotion"):
                     if kind == "promotion":
                         move = ask_promotion(move)
@@ -70,9 +82,8 @@ def main():
                     number = board.fullmove_number
                     mover = "White" if board.turn == chess.WHITE else "Black"
                     board.push(move)
-                    last_san = san
                     status = f"{mover}: {san}"
-                    print(f"{number}. {mover} {san}   ({move.uci()})")
+                    print(f"{number}. {mover} {san}   ({move.uci()}){doubtful}")
                     if board.is_game_over():
                         print("Game over:", board.result())
                 elif kind == "none":

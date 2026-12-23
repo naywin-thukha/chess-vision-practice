@@ -10,7 +10,7 @@ import sys
 import chess
 
 sys.path.insert(0, os.path.dirname(__file__))
-from move_matcher import board_to_grid, match_moves, resolve
+from move_matcher import board_to_grid, match_moves, match_moves_fuzzy, resolve
 
 
 def play_and_check(board, san_moves):
@@ -81,3 +81,31 @@ for _ in range(40):
         else:
             assert got == move and kind == "one", f"{move} -> {got} {kind}"
 print(f"stress test OK: {total} random moves matched exactly ({promos} promotions)")
+
+# 7. One misread square (a shadow flips a square): exact matching fails, the fuzzy
+#    fallback must find the right move, and must NEVER return a wrong one.
+random.seed(9)
+right = ambiguous = wrong = 0
+for _ in range(30):
+    b = chess.Board()
+    for _ in range(120):
+        if b.is_game_over():
+            break
+        move = random.choice(list(b.legal_moves))
+        before = b.copy()
+        b.push(move)
+        obs = board_to_grid(b)
+        r, c = random.randrange(8), random.randrange(8)
+        obs[r][c] = random.choice([x for x in ".wb" if x != obs[r][c]])   # one wrong square
+        if match_moves(before, obs):                 # (rarely a different legal move fits exactly)
+            continue
+        hits, dist = match_moves_fuzzy(before, obs, tolerance=1)
+        got, kind = resolve(hits)
+        if got is None:
+            ambiguous += 1
+        elif (got.from_square, got.to_square) == (move.from_square, move.to_square):
+            right += 1
+        else:
+            wrong += 1
+print(f"one misread square: right {right}, left undecided {ambiguous}, WRONG {wrong}")
+assert wrong == 0 and right > ambiguous

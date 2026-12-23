@@ -22,16 +22,32 @@ TO_CAMERA = cv2.getPerspectiveTransform(
 MATRIX = get_matrix(FAKE_CORNERS)
 
 
-def photo(grid, gain=1.0, noise=3, seed=0):
-    """Draw a board with pieces, put it through a fake camera."""
+def photo(grid, gain=1.0, noise=3, seed=0, shadows=False, hand_shadow=None, radius=30):
+    """Draw a board with pieces, put it through a fake camera.
+    shadows=True: every piece casts a soft shadow to its lower right (ratio 0.5).
+    hand_shadow=(x0, y0, x1, y1, ratio): a big soft shadow, like an arm over the board."""
     flat = np.zeros((SIZE, SIZE, 3), np.uint8)
     for r in range(8):
         for c in range(8):
             v = LIGHT if (r + c) % 2 == 0 else DARK
             flat[r*SQ:(r+1)*SQ, c*SQ:(c+1)*SQ] = v
+    shade = np.ones((SIZE, SIZE), np.float32)
+    if shadows:
+        for r in range(8):
+            for c in range(8):
+                if grid[r][c] != ".":
+                    cv2.ellipse(shade, (c*SQ + SQ//2 + 26, r*SQ + SQ//2 + 20), (34, 26), 0, 0, 360, 0.5, -1)
+    if hand_shadow:
+        x0, y0, x1, y1, ratio = hand_shadow
+        shade[y0:y1, x0:x1] = ratio
+    if shadows or hand_shadow:
+        shade = cv2.GaussianBlur(shade, (0, 0), 6)
+        flat = (flat.astype(np.float32) * shade[..., None]).astype(np.uint8)
+    for r in range(8):
+        for c in range(8):
             if grid[r][c] != ".":
                 v = WHITE_P if grid[r][c] == "w" else BLACK_P
-                cv2.circle(flat, (c*SQ + SQ//2, r*SQ + SQ//2), 30, (v, v, v), -1)
+                cv2.circle(flat, (c*SQ + SQ//2, r*SQ + SQ//2), radius, (v, v, v), -1)
     cam = cv2.warpPerspective(flat, TO_CAMERA, (1280, 720), borderValue=(50, 50, 50))
     cam = cam.astype(np.float32) * gain
     cam += np.random.default_rng(seed).normal(0, noise, cam.shape)
@@ -60,3 +76,17 @@ moved[6][4], moved[4][4] = ".", "w"
 g, _ = read_grid(warp(photo(moved, seed=3), MATRIX), ref)
 assert g == moved
 print("1.e4 detected: e2 empty, e4 white")
+
+# 4. SHADOWS: every piece casts a dark shadow next to it. Colors must not flip.
+for i in range(5):
+    g, _ = read_grid(warp(photo(starting_grid(), shadows=True, radius=18, seed=20 + i), MATRIX), ref)
+    assert g == starting_grid(), f"shadow read {i} wrong:\n{grid_to_text(g)}"
+print("pieces with cast shadows read correctly 5 times")
+
+# 5. A big soft shadow over an EMPTY part of the board (an arm, a lamp edge) is not a piece
+arm = (100, 250, 700, 550, 0.6)
+g, _ = read_grid(warp(photo(empty, hand_shadow=arm, seed=5), MATRIX), ref)
+assert g == empty, "arm shadow created fake pieces:\n" + grid_to_text(g)
+g, _ = read_grid(warp(photo(starting_grid(), shadows=True, hand_shadow=arm, radius=18, seed=6), MATRIX), ref)
+assert g == starting_grid(), "arm shadow broke the start position:\n" + grid_to_text(g)
+print("arm shadow over the board: no fake pieces, real pieces still read")
