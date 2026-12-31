@@ -17,7 +17,7 @@ HERE = os.path.dirname(__file__)
 for p in ("phase1", "phase2", "phase3"):
     sys.path.insert(0, os.path.join(HERE, "..", p))
 sys.path.insert(0, HERE)
-from board_reader import prep, read_grid
+from board_reader import make_reference, prep, read_grid
 from board_warp import draw_grid, load_calibration, warp
 from move_matcher import (board_to_grid, grid_distance, match_moves,
                           match_moves_fuzzy, resolve, with_promotion)
@@ -36,7 +36,7 @@ def main():
     if not loaded or not os.path.exists("reference.png"):
         sys.exit("Need calibration.json (phase 2) and reference.png (phase 3) in this folder.")
     matrix = loaded[1]
-    ref = prep(cv2.imread("reference.png"))
+    ref = make_reference(cv2.imread("reference.png"))
 
     stream = LatestFrame(int(arg) if arg.isdigit() else arg)
     if not stream.running:

@@ -17,7 +17,7 @@ import numpy as np
 HERE = os.path.dirname(__file__)
 sys.path.insert(0, os.path.join(HERE, "..", "phase1"))
 sys.path.insert(0, os.path.join(HERE, "..", "phase2"))
-from board_reader import grid_to_text, prep, read_grid, starting_grid
+from board_reader import grid_to_text, make_reference, prep, read_grid, starting_grid
 from board_warp import SQ, draw_grid, load_calibration, warp
 from phase1_capture import LatestFrame
 
@@ -37,7 +37,7 @@ def main():
 
     ref = None
     if os.path.exists(REF_FILE):
-        ref = prep(cv2.imread(REF_FILE))
+        ref = make_reference(cv2.imread(REF_FILE))
         print("Loaded", REF_FILE)
     last_grid = None
 
@@ -63,7 +63,7 @@ def main():
             break
         elif key == ord("e"):
             cv2.imwrite(REF_FILE, flat)
-            ref = prep(flat)
+            ref = make_reference(flat)
             print("Saved empty-board reference ->", REF_FILE)
         elif key in (ord("r"), ord("t")):
             if ref is None:

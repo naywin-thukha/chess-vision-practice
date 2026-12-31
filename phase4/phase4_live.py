@@ -14,7 +14,7 @@ import cv2
 HERE = os.path.dirname(__file__)
 for p in ("phase1", "phase2", "phase3"):
     sys.path.insert(0, os.path.join(HERE, "..", p))
-from board_reader import grid_to_text, prep, read_grid, starting_grid
+from board_reader import grid_to_text, make_reference, prep, read_grid, starting_grid
 from board_warp import draw_grid, load_calibration, warp
 from motion import StabilityDetector, changed_squares, describe_change, plausible
 from phase1_capture import LatestFrame
@@ -28,7 +28,7 @@ def main():
     if not os.path.exists("reference.png"):
         sys.exit("No reference.png here. Run phase3/phase3_live.py, empty board, press e.")
     matrix = loaded[1]
-    ref = prep(cv2.imread("reference.png"))
+    ref = make_reference(cv2.imread("reference.png"))
 
     stream = LatestFrame(int(arg) if arg.isdigit() else arg)
     if not stream.running:
@@ -37,6 +37,7 @@ def main():
     detector = StabilityDetector()
     baseline = None                 # last accepted stable grid
     status = "waiting..."
+    warmup = 90                     # skip the first frames: the phone camera is still adjusting its exposure
 
     while True:
         frame = stream.read()
@@ -44,6 +45,14 @@ def main():
             cv2.waitKey(10)
             continue
         flat = warp(frame, matrix)
+
+        if warmup > 0:
+            warmup -= 1
+            view = flat.copy()
+            cv2.putText(view, "camera warming up...", (10, 790), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 0, 255), 2)
+            cv2.imshow("flat board", view)
+            cv2.waitKey(1)
+            continue
 
         if detector.update(prep(flat)):
             grid, _ = read_grid(flat, ref)

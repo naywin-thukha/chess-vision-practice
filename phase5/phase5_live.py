@@ -23,7 +23,7 @@ for p in ("phase1", "phase2", "phase3", "phase4"):
     sys.path.insert(0, os.path.join(HERE, "..", p))
 sys.path.insert(0, HERE)
 import board_warp
-from board_reader import prep, read_grid
+from board_reader import make_reference, prep, read_grid
 from board_warp import SQ, draw_grid, load_calibration, warp
 from chess_system import (GAME_OVER, WAIT_EXECUTION, ChessSystem, HumanExecutor,
                           StockfishPlayer)
@@ -76,7 +76,7 @@ def main():
     if not loaded or not os.path.exists("reference.png"):
         sys.exit("Need calibration.json (phase 2) and reference.png (phase 3) in this folder.")
     matrix = loaded[1]
-    ref = prep(cv2.imread("reference.png"))
+    ref = make_reference(cv2.imread("reference.png"))
 
     engine = StockfishPlayer(args.engine, seconds=args.time, level=args.level)
     system = ChessSystem(engine, HumanExecutor(),
